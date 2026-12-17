@@ -13,15 +13,9 @@
               "text_elements": []
             }
           ],
-          "approvalPolicy": "on-request",
-          "approvalsReviewer": "auto_review",
-          "sandboxPolicy": {
-            "type": "workspaceWrite",
-            "writableRoots": [],
-            "networkAccess": false,
-            "excludeTmpdirEnvVar": false,
-            "excludeSlashTmp": false
-          },
+          "runtimeWorkspaceRoots": [
+            "/workspace"
+          ],
           "summary": "auto",
           "effort": "medium",
           "model": "gpt-5",
@@ -58,6 +52,12 @@
       {
         "promptResponse": {
           "messageId": "<messageId>"
+        }
+      },
+      {
+        "sessionUpdate": {
+          "title": "Hello",
+          "sessionUpdate": "session_info_update"
         }
       },
       {
@@ -104,15 +104,9 @@
               "text_elements": []
             }
           ],
-          "approvalPolicy": "on-request",
-          "approvalsReviewer": "auto_review",
-          "sandboxPolicy": {
-            "type": "workspaceWrite",
-            "writableRoots": [],
-            "networkAccess": false,
-            "excludeTmpdirEnvVar": false,
-            "excludeSlashTmp": false
-          },
+          "runtimeWorkspaceRoots": [
+            "/workspace"
+          ],
           "summary": "auto",
           "effort": "medium",
           "model": "gpt-5",
@@ -149,6 +143,12 @@
       {
         "promptResponse": {
           "messageId": "<messageId>"
+        }
+      },
+      {
+        "sessionUpdate": {
+          "title": "Hello",
+          "sessionUpdate": "session_info_update"
         }
       },
       {

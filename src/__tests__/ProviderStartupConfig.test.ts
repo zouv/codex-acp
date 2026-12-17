@@ -21,4 +21,37 @@ describe("providerStartupConfig", () => {
         await expect(`${JSON.stringify(startupConfig, null, 2)}\n`)
             .toMatchFileSnapshot(`data/provider-startup-config/${name.replaceAll(" ", "-").replaceAll("'", "")}.json`);
     });
+
+    it("starts the app-server with the model catalog of the model list", () => {
+        const gatewayConfig = {
+            modelProvider: "custom-gateway",
+            config: {name: "Gateway", base_url: "https://gateway/v1", http_headers: {}, wire_api: "responses" as const},
+            listedModels: null,
+            modelListRevision: 4,
+            modelList: null,
+            modelCatalog: "C:\\temp\\models\\0123456789abcdef.json",
+        };
+
+        expect(providerStartupConfig(null, {}, gatewayConfig).args.slice(0, 4)).toEqual([
+            "-c", "model_provider=\"custom-gateway\"",
+            "-c", "model_catalog_json=\"C:\\\\temp\\\\models\\\\0123456789abcdef.json\"",
+        ]);
+        expect(providerStartupConfig(null, {}, {...gatewayConfig, modelCatalog: null}).args.join(" "))
+            .not.toContain("model_catalog_json");
+    });
+
+    it("starts the app-server with the model catalog of CODEX_CONFIG, also without a provider", () => {
+        expect(providerStartupConfig(null, {model_catalog_json: "/client/catalog.json"}, null)).toEqual({
+            args: ["-c", "model_catalog_json=\"/client/catalog.json\""],
+            env: {},
+        });
+        expect(providerStartupConfig(null, {
+            model_provider: "corp",
+            model_providers: {corp: definition},
+            model_catalog_json: "/client/catalog.json",
+        }, null).args.slice(0, 4)).toEqual([
+            "-c", "model_provider=\"corp\"",
+            "-c", "model_catalog_json=\"/client/catalog.json\"",
+        ]);
+    });
 });

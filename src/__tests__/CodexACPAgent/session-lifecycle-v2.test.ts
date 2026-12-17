@@ -1,14 +1,15 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import * as acp from '@agentclientprotocol/sdk/unstable';
 import * as acpV2 from '@agentclientprotocol/sdk/experimental/v2/unstable';
+import {ResponseError} from 'vscode-jsonrpc/node';
 import {createAcpAgentRouter} from '../../AcpAgentRouter';
 import {AcpV2Connection} from '../../ACPSessionConnection';
 import {CodexAcpServer, type SessionFailure} from '../../CodexAcpServer';
 import {CodexAcpClient} from '../../CodexAcpClient';
 import {CodexAppServerClient} from '../../CodexAppServerClient';
-import type {PermissionProfileSummary, SkillsListParams, SkillsListResponse, Thread} from '../../app-server/v2';
+import type {PermissionProfileSummary, SkillsListParams, SkillsListResponse, Thread, ThreadReadParams} from '../../app-server/v2';
 import {MODE_CONFIG_ID} from '../../AgentMode';
-import {FAST_MODE_CONFIG_ID} from '../../FastModeConfig';
+import {SPEED_CONFIG_ID} from '../../FastModeConfig';
 import {createTestModel} from '../acp-test-utils';
 import {createMockConnections} from './test-utils';
 import {checkV2SessionUpdate, expectConformingV2SessionUpdates} from './v2-session-update-guard';
@@ -101,7 +102,7 @@ const recordedCodexMethods = new Set([
     "thread/fork",
     "thread/list",
     "thread/unsubscribe",
-    "thread/archive",
+    "thread/delete",
 ]);
 
 /** Connects a v2 client to the agent through the router, over a mocked Codex app-server. */
@@ -112,11 +113,13 @@ async function connectV2Client(options?: {
     listSkills?: (params: SkillsListParams) => Promise<SkillsListResponse>;
     air?: boolean;
     thread?: Partial<Thread>;
-    beforeThreadRead?: () => Promise<void>;
+    beforeHistoryRead?: () => Promise<void>;
+    beforeSettingsUpdate?: () => Promise<void>;
     permissionProfiles?: PermissionProfileSummary[];
     activePermissionProfileId?: string;
     defaultPermissionProfileId?: string;
     serviceTier?: string | null;
+    requirements?: Record<string, unknown>;
 }) {
     const mocks = createMockConnections();
     const codexRequests: Array<{method: string, params: unknown}> = [];
@@ -130,9 +133,13 @@ async function connectV2Client(options?: {
         if (method === "skills/list" && options?.listSkills) {
             return options.listSkills(params as SkillsListParams);
         }
-        if (method === "thread/read") await options?.beforeThreadRead?.();
+        if (method === "thread/read" && (params as ThreadReadParams).includeTurns) await options?.beforeHistoryRead?.();
+        if (method === "thread/settings/update") await options?.beforeSettingsUpdate?.();
         if (method === "permissionProfile/list") {
             return {data: options?.permissionProfiles ?? [], nextCursor: null};
+        }
+        if (method === "configRequirements/read" && options?.requirements !== undefined) {
+            return {requirements: options.requirements};
         }
         if (method === "config/read" && options?.defaultPermissionProfileId !== undefined) {
             return {config: {default_permissions: options.defaultPermissionProfileId}, origins: {}, layers: []};
@@ -253,19 +260,29 @@ describe('Session lifecycle over ACP v2', () => {
             .toMatchObject({type: "select", currentValue: "permission-profile:team-default"});
     });
 
+    it('offers only the modes that managed requirements allow over v2', async () => {
+        const {connection} = await connectV2Client({requirements: {allowedApprovalsReviewers: ["user"]}});
+        closeClient = () => connection.close();
+
+        const response = await connection.agent.request(acpV2.methods.agent.session.new, {cwd});
+
+        await expect(dump(response.configOptions?.find(option => option.configId === MODE_CONFIG_ID)))
+            .toMatchFileSnapshot('data/session-lifecycle-v2-mode-requirements.json');
+    });
+
     describe.each([
         {operation: "new", replayFrom: undefined},
         {operation: "resume", replayFrom: null},
         {operation: "resume", replayFrom: {type: "start"}},
         {operation: "fork", replayFrom: undefined},
-    ] as const)('Fast mode over v2 $operation with replayFrom=$replayFrom', ({operation, replayFrom}) => {
+    ] as const)('Speed over v2 $operation with replayFrom=$replayFrom', ({operation, replayFrom}) => {
         it.each([
             {serviceTier: "fast", enabled: true},
             {serviceTier: "priority", enabled: true},
             {serviceTier: "flex", enabled: false},
             {serviceTier: null, enabled: false},
             {serviceTier: "unknown", enabled: false},
-        ])('restores Fast mode from the app-server tier $serviceTier', async ({serviceTier, enabled}) => {
+        ])('restores the speed from the app-server tier $serviceTier', async ({serviceTier, enabled}) => {
             const {connection} = await connectV2Client({serviceTier});
             closeClient = () => connection.close();
 
@@ -273,14 +290,15 @@ describe('Session lifecycle over ACP v2', () => {
                 sessionId, cwd, ...(replayFrom === undefined ? {} : {replayFrom}),
             });
 
-            await expect(dump(response.configOptions?.find(option => option.configId === FAST_MODE_CONFIG_ID)))
-                .toMatchFileSnapshot(`data/session-lifecycle-v2-fast-mode-${enabled ? "on" : "off"}.json`);
+            await expect(dump(response.configOptions?.find(option => option.configId === SPEED_CONFIG_ID)))
+                .toMatchFileSnapshot(`data/session-lifecycle-v2-speed-${enabled ? "fast" : "standard"}.json`);
         });
     });
 
     it.each([null, {type: "start"}] as const)(
-        'preserves the default profile on an unprompted v2 resume with replayFrom=%s', async replayFrom => {
+        'preserves the profile and speed on an unprompted v2 resume with replayFrom=%s', async replayFrom => {
             const {connection} = await connectV2Client({
+                serviceTier: "priority",
                 permissionProfiles: [{id: "dev", description: null, allowed: true}],
                 activePermissionProfileId: "dev",
                 defaultPermissionProfileId: "dev",
@@ -289,8 +307,11 @@ describe('Session lifecycle over ACP v2', () => {
             closeClient = () => connection.close();
             await connection.agent.request(acpV2.methods.agent.session.new, {cwd});
 
+            const preview = await connection.agent.request(acpV2.methods.agent.session.options, {sessionId, cwd});
             const response = await connection.agent.request(acpV2.methods.agent.session.resume, {sessionId, cwd, replayFrom});
 
+            expect(response.configOptions).toEqual(preview.configOptions);
+            expect(response.configOptions?.find(option => option.configId === SPEED_CONFIG_ID)?.currentValue).toBe("fast");
             expect(response.configOptions?.find(option => option.configId === MODE_CONFIG_ID)?.currentValue)
                 .toBe("permission-profile:dev");
         },
@@ -306,6 +327,16 @@ describe('Session lifecycle over ACP v2', () => {
                 scope: "repo", enabled: true, pluginId: null,
             }],
         }],
+    });
+
+    it('rejects duplicate options on an AIR resume before reserving session delivery', async () => {
+        const {connection, agent} = await connectV2Client({air: true});
+        closeClient = () => connection.close();
+        const option = {configId: "model", type: "id" as const, value: "gpt-5"};
+        await expect(connection.agent.request(acpV2.methods.agent.session.resume, {
+            cwd, sessionId, configOptions: [option, option],
+        })).rejects.toMatchObject({code: -32602});
+        expect(agent()["clientDelivery"].sessionSetupReady(sessionId)).toBeNull();
     });
 
     it.each([false, true])('returns skills and text inputs while preserving AIR metadata (AIR: %s)', async (air) => {
@@ -572,9 +603,22 @@ describe('Session lifecycle over ACP v2', () => {
         await expect(dump(error)).toMatchFileSnapshot('data/session-lifecycle-v2-resume-unknown-replay.json');
     });
 
+    it('rejects resume of a session that cannot continue on the current model provider, same as v1', async () => {
+        const {connection, agent} = await connectV2Client({failMethod: {method: "thread/resume", error: new ResponseError(-32600,
+            "failed to load configuration: Cannot change this thread's model provider from `wire` to `custom-gateway` on resume.")}});
+        closeClient = () => connection.close();
+
+        const error = await connection.agent.request(acpV2.methods.agent.session.resume, {sessionId, cwd})
+            .then(() => null, (err) => ({code: err.code, message: err.message, data: err.data}));
+
+        expect(() => agent().getSessionState(sessionId)).toThrow(`Session ${sessionId} not found`);
+        await expect(dump(error)).toMatchFileSnapshot('data/session-lifecycle-v2-resume-provider-mismatch.json');
+    });
+
     /** A turn with a prompt-inserted user message, a legacy one, an agent message and a tool call. */
     const replayTurns: Thread["turns"] = [{
         id: "turn-1",
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "full",
         status: "completed",
@@ -652,6 +696,31 @@ describe('Session lifecycle over ACP v2', () => {
         expect(updates.at(-1)?.update).toEqual({sessionUpdate: "state_update", state: "idle", background: []});
     });
 
+    it('applies initial settings before sending replayed messages', async () => {
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const beforeSettingsUpdate = vi.fn(() => held);
+        const {connection, updates} = await connectV2Client({replayTurns, beforeSettingsUpdate});
+        closeClient = () => connection.close();
+        const resumed = connection.agent.request(acpV2.methods.agent.session.resume, {
+            sessionId, cwd, replayFrom: {type: "start"},
+            configOptions: [{configId: "collaboration_mode", type: "id", value: "plan"}],
+        });
+        try {
+            await vi.waitFor(() => expect(beforeSettingsUpdate).toHaveBeenCalledOnce());
+            await connection.agent.request(acpV2.methods.agent.session.list, {});
+            expect(updates).toEqual([]);
+        } finally {
+            release();
+        }
+        const response = await resumed;
+        expect(response.configOptions).toContainEqual(expect.objectContaining({
+            configId: "collaboration_mode", currentValue: "plan",
+        }));
+        expect(updates.some(({update}) => update.sessionUpdate === "agent_message_chunk")).toBe(true);
+        expect(updates.some(({update}) => update.sessionUpdate === "config_option_update")).toBe(false);
+    });
+
     it('does not activate an inactive session at replay_complete', async () => {
         const {connection, agent, updates} = await connectV2Client();
         closeClient = () => connection.close();
@@ -680,7 +749,7 @@ describe('Session lifecycle over ACP v2', () => {
         const {connection, updates, emit} = await connectV2Client({
             replayTurns,
             thread: {name: "Before replay"},
-            beforeThreadRead: async () => { readStarted(); await readGate; },
+            beforeHistoryRead: async () => { readStarted(); await readGate; },
         });
         closeClient = () => connection.close();
 
@@ -764,21 +833,6 @@ describe('Session lifecycle over ACP v2', () => {
         }).then(() => null, (err) => ({code: err.code, message: err.message}));
 
         await expect(dump(error)).toMatchFileSnapshot('data/session-lifecycle-v2-fork-invalid-params.json');
-    });
-
-    it('rejects fork of an unknown session, same as v1', async () => {
-        const {connection} = await connectV2Client({
-            failMethod: {method: "thread/fork", error: new Error("Session not found: unknown-source")},
-        });
-        closeClient = () => connection.close();
-
-        const error = await connection.agent.request(acpV2.methods.agent.session.fork, {
-            sessionId: "unknown-source",
-            cwd,
-            mcpServers: [],
-        }).then(() => null, (err) => ({code: err.code, message: err.message}));
-
-        await expect(dump(error)).toMatchFileSnapshot('data/session-lifecycle-v2-fork-unknown-session.json');
     });
 
     it('does not register session/load on v2', async () => {

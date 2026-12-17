@@ -7,9 +7,11 @@
   },
   "agentCapabilities": {
     "auth": {
-      "logout": {}
+      "logout": {},
+      "status": {}
     },
     "providers": {},
+    "quota": {},
     "loadSession": true,
     "promptCapabilities": {
       "embeddedContext": true,
@@ -21,6 +23,7 @@
       "close": {},
       "delete": {},
       "fork": {},
+      "options": {},
       "title": {},
       "additionalDirectories": {},
       "systemPrompt": {}
@@ -64,6 +67,9 @@
   ],
   "_meta": {
     "steering": {
+      "supported": true
+    },
+    "sessionRead": {
       "supported": true
     }
   }
