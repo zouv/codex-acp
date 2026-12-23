@@ -6,6 +6,39 @@ import {settledWithin} from "./StdUtils";
 // Use cheap model to generate a title
 export const TITLE_MODEL = "gpt-5.6-luna";
 
+export const SESSION_TITLE_META_KEY = "vac/sessionTitle";
+
+/** Per-session overrides supplied by the client in `_meta["vac/sessionTitle"]`. */
+export interface SessionTitleOptions {
+    model?: string;
+    sourceMaxChars?: number;
+}
+
+const MAX_TITLE_MODEL_LENGTH = 200;
+const MIN_TITLE_SOURCE_MAX_CHARS = 100;
+const MAX_TITLE_SOURCE_MAX_CHARS = 20_000;
+
+/** Parse the client's title overrides; invalid fields fall back to the defaults. */
+export function sessionTitleOptionsFromMeta(meta: unknown): SessionTitleOptions {
+    if (typeof meta !== "object" || meta === null) return {};
+    const raw = (meta as Record<string, unknown>)[SESSION_TITLE_META_KEY];
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+    const record = raw as Record<string, unknown>;
+    const options: SessionTitleOptions = {};
+    if (typeof record["model"] === "string") {
+        const model = record["model"].trim();
+        if (model.length > 0 && model.length <= MAX_TITLE_MODEL_LENGTH) options.model = model;
+    }
+    const sourceMaxChars = record["sourceMaxChars"];
+    if (typeof sourceMaxChars === "number" && Number.isFinite(sourceMaxChars)) {
+        const chars = Math.floor(sourceMaxChars);
+        if (chars >= MIN_TITLE_SOURCE_MAX_CHARS && chars <= MAX_TITLE_SOURCE_MAX_CHARS) {
+            options.sourceMaxChars = chars;
+        }
+    }
+    return options;
+}
+
 // thread/name/set acks once Codex accepts the rename, but the thread/name/updated
 // notification that echoes it back to the client can lag behind that ack. Cap how
 // long generateAndPersist waits for the echo before giving up on it.
@@ -13,7 +46,7 @@ const RENAME_ECHO_TIMEOUT_MS = 5_000;
 
 // The start of the first message is enough for a title. A pasted log or dump must not
 // cost its whole size in tokens or go past the context of the title model.
-const TITLE_SOURCE_MAX_CHARS = 4_000;
+export const TITLE_SOURCE_MAX_CHARS = 4_000;
 
 const TITLE_OUTPUT_SCHEMA = {
     type: "object",
@@ -51,6 +84,7 @@ export class TitleGenerator {
         private readonly publishFallback: (promptText: string) => Promise<void>,
         private readonly serializeTitleWrite: SerializeTitleWrite = runTitleWriteNow,
         private readonly getThreadConfig: () => ThreadStartParams["config"] = () => null,
+        private readonly options: SessionTitleOptions = {},
     ) {}
 
     /**
@@ -144,11 +178,11 @@ export class TitleGenerator {
             threadId: thread.id,
             input: [{
                 type: "text",
-                text: `${SYSTEM_PROMPT}\n\nUser's first message:\n${titleSource(userPromptText)}`,
+                text: `${SYSTEM_PROMPT}\n\nUser's first message:\n${titleSource(userPromptText, this.options.sourceMaxChars ?? TITLE_SOURCE_MAX_CHARS)}`,
                 text_elements: [],
             }],
             outputSchema: TITLE_OUTPUT_SCHEMA,
-            model: TITLE_MODEL,
+            model: this.options.model ?? TITLE_MODEL,
         }).finally(() => client.threadUnsubscribe({threadId: thread.id}).catch(() => {}));
 
         const title = turn.status === "completed" ? extractTitle(turn) : null;
@@ -198,9 +232,9 @@ function extractTitle(turn: Turn): string | null {
     return null;
 }
 
-/** The start of `text`, at most {@link TITLE_SOURCE_MAX_CHARS} long. It does not split a surrogate pair. */
-function titleSource(text: string): string {
-    if (text.length <= TITLE_SOURCE_MAX_CHARS) return text;
-    const end = /[\uD800-\uDBFF]/.test(text[TITLE_SOURCE_MAX_CHARS - 1]!) ? TITLE_SOURCE_MAX_CHARS - 1 : TITLE_SOURCE_MAX_CHARS;
+/** The start of `text`, at most `maxChars` long. It does not split a surrogate pair. */
+function titleSource(text: string, maxChars: number): string {
+    if (text.length <= maxChars) return text;
+    const end = /[\uD800-\uDBFF]/.test(text[maxChars - 1]!) ? maxChars - 1 : maxChars;
     return text.slice(0, end);
 }

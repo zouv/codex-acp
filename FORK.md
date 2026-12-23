@@ -18,6 +18,11 @@ only while upstream does not provide it, and drop it once upstream does.
   about fallback metadata. `CODEX_CONFIG.model_catalog_json` is also passed to
   the app-server at startup (Codex applies it only at startup), and wins over a
   generated gateway catalog.
+- **`_meta["vac/sessionTitle"]` on `session/new`, `session/load`, and `session/resume`**:
+  a client may send `{ model?: string, sourceMaxChars?: number }` to override the
+  automatic title generator's model (default `gpt-5.6-luna`) and the number of
+  characters of the first user message it reads (default `4000`). Invalid fields
+  fall back to the defaults.
 - **`prepare: npm run build`**: `dist/` is not committed, so npm needs this hook
   when installing from GitHub (`npx -y github:zouv/codex-acp#main`).
 

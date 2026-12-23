@@ -1,10 +1,10 @@
 import {describe, expect, it, vi} from "vitest";
-import {TitleGenerator} from "../TitleGenerator";
+import {sessionTitleOptionsFromMeta, TitleGenerator, type SessionTitleOptions} from "../TitleGenerator";
 import type {CodexAppServerClient} from "../CodexAppServerClient";
 import type {ThreadStartParams} from "../app-server/v2";
 import {deferred} from "./acp-test-utils";
 
-function setup(config: ThreadStartParams["config"] = null) {
+function setup(config: ThreadStartParams["config"] = null, options: SessionTitleOptions = {}) {
     const client = {
         configRead: vi.fn().mockResolvedValue({config: {}, origins: {}, layers: null}),
         threadStart: vi.fn().mockResolvedValue({thread: {id: "ephemeral"}}),
@@ -14,7 +14,7 @@ function setup(config: ThreadStartParams["config"] = null) {
     };
     const fallback = vi.fn().mockResolvedValue(undefined);
     const generator = new TitleGenerator(
-        client as unknown as CodexAppServerClient, "thread-id", "/test/cwd", () => "unset", fallback, undefined, () => config,
+        client as unknown as CodexAppServerClient, "thread-id", "/test/cwd", () => "unset", fallback, undefined, () => config, options,
     );
     client.threadSetName.mockImplementation(async () => generator.observeRename());
     return {generator, client, fallback};
@@ -144,5 +144,37 @@ describe("TitleGenerator thread config", () => {
                 mcp_servers: {docs: {enabled: false}, "project.search": {enabled: false}},
             },
         });
+    });
+});
+
+describe("TitleGenerator custom options", () => {
+    it("uses the client model and source limit from the session options", async () => {
+        const {generator, client} = setup(null, {model: "cheap-title-model", sourceMaxChars: 120});
+        generator.onUserMessage("x".repeat(500));
+        await generator.waitForIdle(1_000);
+        const turn = client.runTurn.mock.calls[0]![0];
+        expect(turn.model).toBe("cheap-title-model");
+        expect(turn.input[0].text.endsWith(`User's first message:
+${"x".repeat(120)}`)).toBe(true);
+    });
+
+    it("falls back to the built-in model and limit when options are absent", async () => {
+        const {generator, client} = setup();
+        generator.onUserMessage("hello");
+        await generator.waitForIdle(1_000);
+        expect(client.runTurn.mock.calls[0]![0].model).toBe("gpt-5.6-luna");
+    });
+});
+
+describe("sessionTitleOptionsFromMeta", () => {
+    it("reads the vac/sessionTitle object and ignores invalid fields", () => {
+        expect(sessionTitleOptionsFromMeta({
+            "vac/sessionTitle": {model: "  cheap-model  ", sourceMaxChars: 250.9},
+        })).toEqual({model: "cheap-model", sourceMaxChars: 250});
+        expect(sessionTitleOptionsFromMeta({
+            "vac/sessionTitle": {model: "x".repeat(201), sourceMaxChars: 10},
+        })).toEqual({});
+        expect(sessionTitleOptionsFromMeta({})).toEqual({});
+        expect(sessionTitleOptionsFromMeta(null)).toEqual({});
     });
 });

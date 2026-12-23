@@ -257,7 +257,7 @@ import {
     toAcpAuthStatus,
 } from "./AuthStatusMeta";
 import {randomUUID} from "node:crypto";
-import {TitleGenerator} from "./TitleGenerator";
+import {sessionTitleOptionsFromMeta, TitleGenerator, type SessionTitleOptions} from "./TitleGenerator";
 import {PromptSuggestionGenerator, promptSuggestionsEnabled, promptSuggestionsMeta} from "./PromptSuggestionGenerator";
 import {once} from "node:events";
 import {
@@ -394,6 +394,8 @@ export interface SessionState extends SessionIndexTitleState, SessionOptionState
     sessionTitleSource: "unset" | "fallback" | "explicit" | "unknown";
     sessionFailure?: SessionFailure;
     titleGen?: TitleGenerator;
+    /** Client overrides from `_meta["vac/sessionTitle"]` (model / sourceMaxChars). */
+    titleOptions?: SessionTitleOptions;
     /** Predicts the follow-up prompt of a finished turn; set for AIR clients only. */
     promptSuggestions?: PromptSuggestionGenerator | undefined;
     subagents: SubagentEventRouter;
@@ -1592,6 +1594,7 @@ export class CodexAcpServer {
             threadHasHistory: operation !== "new",
             sessionTitle: sessionMetadata.sessionTitle ?? sessionMetadata.sessionPreviewTitle ?? null,
             sessionTitleSource: sessionMetadata.sessionTitle ? "explicit" : operation === "resume" ? "unknown" : "unset",
+            titleOptions: sessionTitleOptionsFromMeta(request._meta),
             subagents: this.createSubagentRouter(sessionId, false, sessionMetadata.rolloutPath),
             ...this.sessionStateDefaults(sessionMetadata),
         };
@@ -4631,6 +4634,7 @@ export class CodexAcpServer {
             threadHasHistory: true,
             sessionTitle: savedTitle,
             sessionTitleSource: savedTitle === null ? "unset" : "explicit",
+            titleOptions: sessionTitleOptionsFromMeta(request._meta),
             subagents: this.createSubagentRouter(sessionId, true, sessionMetadata.rolloutPath),
             ...this.sessionStateDefaults(sessionMetadata),
         };
@@ -5072,7 +5076,7 @@ export class CodexAcpServer {
         return generator?.isGenerating ? generator : null;
     }
 
-    private createTitleGenerator({sessionId, cwd}: SessionState): TitleGenerator {
+    private createTitleGenerator({sessionId, cwd, titleOptions}: SessionState): TitleGenerator {
         const lifetime = this.getSessionGeneration(sessionId);
         return new TitleGenerator(
             this.codexAcpClient.appServerClient,
@@ -5087,6 +5091,7 @@ export class CodexAcpServer {
             },
             this.sessionIndex.titleWriter(sessionId),
             () => this.codexAcpClient.auxiliaryThreadConfig(),
+            titleOptions,
         );
     }
 
