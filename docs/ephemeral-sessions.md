@@ -40,6 +40,21 @@ On success the response has the usual `session/new` shape. Use the returned
 persistent thread for an explicit opt-in, the adapter unsubscribes and fails
 `session/new` with `-32600` (Invalid request). It never retries with persistence.
 
+## Fork an ephemeral session
+
+Check `agentCapabilities.sessionCapabilities.fork._meta.ephemeral` (`{}` when
+supported). Send `session/fork` with the normal whole-session request plus
+`_meta.codex.ephemeral: true` (or `_meta.ephemeral: true`). Codex forks the
+source thread with `ephemeral: true`, so the new thread inherits the source's
+context without a persisted rollout or a `session/list` row. If Codex returns a
+persistent thread for the opt-in, the adapter closes it and fails `session/fork`
+with `-32600`.
+
+Ephemeral forks follow the same lifetime rules: no cursors, `session/fork` and
+`session/set_title` fail with `-32600` for the fork, and closing it detaches the
+adapter. A `cursorId` or AIR fork point is resolved to `lastTurnId` and passed
+to `thread/fork` with `ephemeral`.
+
 ## Lifetime and history
 
 Codex keeps context between prompts in memory. It writes no session transcript

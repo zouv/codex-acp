@@ -32,6 +32,7 @@ export async function forkSession(
     sourceMode?: AgentMode,
 ): Promise<SessionMetadata> {
     const lastTurnId = await resolveForkTurnId(request, dependencies);
+    const ephemeral = ephemeralForkRequested(request._meta);
     const {config, runtimeWorkspaceRoots, defaultPermissionProfileId: _defaultPermissionProfileId, ...metadata} =
         await dependencies.createSessionConfig();
     const response = await dependencies.codexClient.threadFork({
@@ -50,9 +51,14 @@ export async function forkSession(
         ...(lastTurnId !== undefined && {lastTurnId}),
         modelProvider: await dependencies.getResumeModelProvider(),
         threadId: request.sessionId,
+        ...(ephemeral && {ephemeral}),
         ...(instructions?.text !== undefined ? {developerInstructions: instructions.developerInstructions} : {}),
     });
-    dependencies.forkCreated(response.thread.id);
+    if (ephemeral && response.thread.ephemeral !== true) {
+        await dependencies.releaseFailedFork(response.thread.id);
+        throw RequestError.invalidRequest(undefined, "Codex did not create an ephemeral fork.");
+    }
+    if (!ephemeral) dependencies.forkCreated(response.thread.id);
     // `thread/fork` subscribes this connection to the new thread, and only to it: the source thread keeps the
     // subscription it had. The fork stays subscribed, as ACP lets the client prompt it at once. Codex keeps an
     // unsubscribed thread loaded and runs its turns, but sends their notifications to subscribers only.
@@ -169,4 +175,11 @@ function airForkMessageIdCandidates(messageId: string): string[] {
 
 function isUnknownRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** `_meta.ephemeral` (the shared ACP extension) and `_meta.codex.ephemeral` both opt in. */
+function ephemeralForkRequested(meta?: Record<string, unknown> | null): boolean {
+    if (meta?.["ephemeral"] === true) return true;
+    const codex = meta?.["codex"];
+    return isUnknownRecord(codex) && codex["ephemeral"] === true;
 }

@@ -68,7 +68,7 @@ describe('CodexACPAgent - initialize', () => {
                     list: {},
                     close: {},
                     delete: {},
-                    fork: {},
+                    fork: {_meta: {ephemeral: {}}},
                     title: {},
                     additionalDirectories: {},
                     systemPrompt: {},

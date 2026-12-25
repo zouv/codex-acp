@@ -994,7 +994,7 @@ export class CodexAcpServer {
     private sessionCapabilities() {
         return {
             delete: {},
-            fork: {},
+            fork: {_meta: {ephemeral: {}}},
             ...(this.isSessionConfigEnabled() && {options: {}}),
             title: {},
             additionalDirectories: {},

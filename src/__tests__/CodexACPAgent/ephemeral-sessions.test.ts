@@ -1,5 +1,5 @@
 import {describe, expect, it, onTestFinished, vi} from "vitest";
-import {codexResponse, connectSession, cursorUpdates, cwd, runTurn, sessionId, sessionUpdates} from "./v2-prompt-harness";
+import {codexResponse, connectSession, createThread, cursorUpdates, cwd, runTurn, sessionId, sessionUpdates} from "./v2-prompt-harness";
 
 describe("Ephemeral sessions", () => {
     it.each([1, 2] as const)("keeps a prompt preview without saved titles or fork cursors on ACP v%s", async version => {
@@ -42,5 +42,45 @@ describe("Ephemeral sessions", () => {
         await expect(client.request("session/new", {cwd, mcpServers: [], _meta: {codex: {ephemeral: true}}}))
             .rejects.toMatchObject({code: -32600});
         expect(unsubscribe).toHaveBeenCalledExactlyOnceWith({threadId: sessionId});
+    });
+
+    it.each([
+        [1, {ephemeral: true}],
+        [2, {codex: {ephemeral: true}}],
+    ] as const)("forks an ephemeral thread on ACP v%s with _meta %j", async (version, meta) => {
+        const client = await connectSession(version);
+        onTestFinished(() => client.connection.close());
+        client.setCodexResponse("thread/fork", async () => ({
+            ...codexResponse("thread/resume") as object,
+            thread: {...createThread(), id: "fork-thread", ephemeral: true, path: null},
+        }));
+        const fork = vi.spyOn(client.appServer, "threadFork");
+
+        const response = await client.request("session/fork", {
+            sessionId, cwd, mcpServers: [], _meta: meta,
+        });
+
+        expect(response.sessionId).toBe("fork-thread");
+        expect(fork).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            threadId: sessionId, ephemeral: true,
+        }));
+        await expect(client.request("session/fork", {
+            sessionId: "fork-thread", cwd, mcpServers: [],
+        })).rejects.toMatchObject({code: -32600});
+    });
+
+    it.each([1, 2] as const)("releases a persistent fork if Codex ignores the opt-in on ACP v%s", async version => {
+        const client = await connectSession(version);
+        onTestFinished(() => client.connection.close());
+        client.setCodexResponse("thread/fork", async () => ({
+            ...codexResponse("thread/resume") as object,
+            thread: {...createThread(), id: "fork-thread"},
+        }));
+        const unsubscribe = vi.spyOn(client.appServer, "threadUnsubscribe");
+
+        await expect(client.request("session/fork", {
+            sessionId, cwd, mcpServers: [], _meta: {ephemeral: true},
+        })).rejects.toMatchObject({code: -32600});
+        expect(unsubscribe).toHaveBeenCalledExactlyOnceWith({threadId: "fork-thread"});
     });
 });
